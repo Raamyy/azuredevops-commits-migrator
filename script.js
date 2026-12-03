@@ -1,7 +1,8 @@
 const process = require("process");
-const { exec } = require("child_process");
+const { exec, execFile } = require("child_process");
 const util = require("util");
 const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
 
 const fs = require('fs');
 const axios = require('axios').default;
@@ -55,7 +56,7 @@ async function getRepositories(project) {
   return repos.data.value.filter(r => r.isDisabled == false && r.defaultBranch).map((p) => {
     return {
       name: p.name,
-      defaultBranch: p.defaultBranch.split('/')[2]
+      defaultBranch: p.defaultBranch.replace(/^refs\/heads\//, '')
     }
   });
 }
@@ -69,7 +70,7 @@ async function getCommits(project, repo, author, branch) {
 
   do {
     log(`getting page ${currentPage} commits in ${project} project ${repo} repo`);
-    const url = `https://dev.azure.com/${ORG}/${project}/_apis/git/repositories/${repo}/commits?searchCriteria.author=${author}&api-version=7.1-preview.1&searchCriteria.itemVersion.version=${branch}&searchCriteria.itemVersion.versionType=branch&searchCriteria.fromDate=${fromDate}&$top=${pageSize}&$skip=${currentPage * pageSize}`;
+    const url = `https://dev.azure.com/${ORG}/${project}/_apis/git/repositories/${repo}/commits?searchCriteria.author=${author}&api-version=7.1-preview.1&searchCriteria.itemVersion.version=${encodeURIComponent(branch)}&searchCriteria.itemVersion.versionType=branch&searchCriteria.fromDate=${fromDate}&$top=${pageSize}&$skip=${currentPage * pageSize}`;
     let config = {
       method: 'get',
       headers: {
@@ -110,7 +111,7 @@ async function generateGitCommits(commits) {
     await execAsync(`cd ${COMMITS_FOLDER_PATH} && git add README.md`);
     await execAsync(`set GIT_COMMITTER_DATE='${formattedDate}'`);
     await execAsync(`set GIT_AUTHOR_DATE='${formattedDate}'`);
-    await execAsync(`cd ${COMMITS_FOLDER_PATH} && git commit -m "${commit.comment}" --date "${formattedDate}"`);
+    await execFileAsync('git', ['commit', '-m', commit.comment, '--date', formattedDate], { cwd: COMMITS_FOLDER_PATH });
     console.log(`${i}/${commits.length}`);
     i++;
   }
@@ -129,15 +130,19 @@ async function main() {
   for (let project of projects) {
     let repositories = await getRepositories(project);
     for (let repo of repositories) {
-      let commits = await getCommits(project, repo.name, AZURE_NAME, repo.defaultBranch);
-      COMMITS = COMMITS.concat(commits);
+      try {
+        let commits = await getCommits(project, repo.name, AZURE_NAME, repo.defaultBranch);
+        COMMITS = COMMITS.concat(commits);
+      } catch (err) {
+        console.warn(`skipping ${project}/${repo.name} (branch ${repo.defaultBranch}): ${err.response?.data?.message ?? err.message}`);
+      }
     }
   }
   COMMITS = COMMITS.sort(function (a, b) {
     return new Date(a.creationDate) - new Date(b.creationDate);
   });
   console.log(`got toal of ${COMMITS.length} commits`);
-  generateGitCommits(COMMITS)
+  await generateGitCommits(COMMITS)
 }
 
 main()
